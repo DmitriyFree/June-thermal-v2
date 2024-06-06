@@ -1,5 +1,6 @@
-#include <SparkFun_GridEYE_Arduino_Library.h>
-#include "TTGO-T-Display-master/TFT_eSPI/TFT_eSPI.h"
+#include <Adafruit_MLX90640.h>
+//#include "TTGO-T-Display-master/TFT_eSPI/TFT_eSPI.h"
+#include <TFT_eSPI.h>
 #include "interpolation.h"
 #include "GyverFilters.h"
 #include <ArduinoBLE.h>
@@ -25,7 +26,6 @@ WebsocketsClient client;
 #define SCREENX 240
 #define SCREENY 135
 #define JSON_SIZE 1024
-#define SENSOR_SIZE 8
 #define INTERPOLATED_SIZE 32
 #define PIXSIZE (SCREENY/INTERPOLATED_SIZE)
 #define TEXT_X_OFFSET (INTERPOLATED_SIZE*PIXSIZE)
@@ -75,10 +75,10 @@ unsigned long modeCurrentTime = 0;
 int text_field_start = INTERPOLATED_SIZE * PIXSIZE  + 10;
 unsigned long showIpTimer = 0;
 uint8_t frame[10000];
-float pixels[SENSOR_SIZE * SENSOR_SIZE];
+Adafruit_MLX90640 mlx;
+float pixels[32*24]; // buffer for full frame of temperatures
 float dest2d[INTERPOLATED_SIZE * INTERPOLATED_SIZE];
 TFT_eSPI tft = TFT_eSPI(SCREENY, SCREENX);
-GridEYE grideye;
 GMedian<20, int> pwr;
 
 //EEPROM helpers
@@ -166,14 +166,6 @@ void setUpNetworking(void * parameter) {
   vTaskDelete(NULL);
 }
 
-//read with corrections
-float readTemperature(unsigned char i) {
-  int16_t temperature = grideye.getPixelTemperatureRaw(i);
-  if (temperature & (1 << 11)) temperature |= 0b1111 << 12;
-  float degreesC = temperature * 0.25;
-  return degreesC;
-}
-
 //jpeg decoder callback
 bool display_output(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* bitmap)
 {
@@ -186,10 +178,14 @@ void setup() {
   Serial.begin(115200);
   pinMode(17, INPUT);//for battery
   Wire.begin();
-  grideye.begin();
+  mlx.begin(MLX90640_I2CADDR_DEFAULT, &Wire);
+  mlx.setMode(MLX90640_INTERLEAVED);
+  mlx.setMode(MLX90640_CHESS);
+  mlx.setResolution(MLX90640_ADC_18BIT);
+  mlx.setRefreshRate(MLX90640_32_HZ);
   tft.init();
   tft.setRotation(1);
-  tft.fillScreen(TFT_BLACK);
+  tft.fillScreen(TFT_RED);
   xTaskCreate(setUpNetworking, "setUpNetworking", 4096, NULL, 1, NULL);
   TJpgDec.setSwapBytes(true);
   TJpgDec.setCallback(display_output);
@@ -280,10 +276,11 @@ void loop() {
   float min = 999;
   float max = -999;
 
-  for (unsigned char i = 0; i < 64; i++) {
-    float val = readTemperature(i);
-    if (val < -127)val = -127;
-    if (val > 127)val = 127;
+  mlx.getFrame(pixels);
+  for (unsigned char i = 0; i < 32*24; i++) {
+    float val = pixels[i];
+    //if (val < -127)val = -127;
+    //if (val > 127)val = 127;
     pixels[i] = pixels[i] - 0.5 * ( pixels[i] - val );
     if (val < min) {
       min = val;
@@ -295,7 +292,7 @@ void loop() {
   adjustLimits(min, max);
 
   //measure battery thingie
-  float power = ((((float)analogRead(34) / 4095.0) * 7.26) - 3.2) * 100;
+  float power = ((((float)analogRead(14) / 4095.0) * 7.26) - 3.2) * 100;//34
   float power2 = ((((float)analogRead(17) / 4095.0) * 7.26) - 3.2) * 100;
   if (power2 > power)power = power2;
   power = pwr.filtered(power);
@@ -303,13 +300,13 @@ void loop() {
   if (mode != "stream") {
     float midpoint_temp = (pixels[27] + pixels[28] + pixels[35] + pixels[36]) / 4;
 
-    interpolate_image(pixels, SENSOR_SIZE, SENSOR_SIZE, dest2d, INTERPOLATED_SIZE, INTERPOLATED_SIZE);
+    //interpolate_image(pixels, SENSOR_SIZE, SENSOR_SIZE, dest2d, INTERPOLATED_SIZE, INTERPOLATED_SIZE);
 
-    for (int y = 0; y < INTERPOLATED_SIZE; y++) {
-      for (int x = 0; x < INTERPOLATED_SIZE; x++) {
-        float val = get_point(dest2d, INTERPOLATED_SIZE, INTERPOLATED_SIZE, INTERPOLATED_SIZE - x, INTERPOLATED_SIZE - y);
-        if (val < -127)val = -127;
-        if (val > 127)val = 127;
+    for (int y = 0; y < 24; y++) {
+      for (int x = 0; x < 32; x++) {
+        float val = pixels[y*32 + x];
+        //if (val < -127)val = -127;
+        //if (val > 127)val = 127;
         uint32_t color = colorMap(val);
         tft.fillRect(PIXSIZE * x, PIXSIZE * y, PIXSIZE, PIXSIZE, color);
       }
