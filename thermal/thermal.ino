@@ -180,12 +180,23 @@ void setup() {
   Wire.begin();
   mlx.begin(MLX90640_I2CADDR_DEFAULT, &Wire);
   mlx.setMode(MLX90640_INTERLEAVED);
-  mlx.setMode(MLX90640_CHESS);
+  //mlx.setMode(MLX90640_CHESS);
   mlx.setResolution(MLX90640_ADC_18BIT);
-  mlx.setRefreshRate(MLX90640_32_HZ);
+  mlx.setRefreshRate(MLX90640_4_HZ);
+  mlx90640_refreshrate_t rate = mlx.getRefreshRate();
+  switch (rate) {
+    case MLX90640_0_5_HZ: Serial.println("0.5 Hz"); break;
+    case MLX90640_1_HZ: Serial.println("1 Hz"); break;
+    case MLX90640_2_HZ: Serial.println("2 Hz"); break;
+    case MLX90640_4_HZ: Serial.println("4 Hz"); break;
+    case MLX90640_8_HZ: Serial.println("8 Hz"); break;
+    case MLX90640_16_HZ: Serial.println("16 Hz"); break;
+    case MLX90640_32_HZ: Serial.println("32 Hz"); break;
+    case MLX90640_64_HZ: Serial.println("64 Hz"); break;
+  }
   tft.init();
   tft.setRotation(1);
-  tft.fillScreen(TFT_RED);
+  tft.fillScreen(TFT_BLACK);
   xTaskCreate(setUpNetworking, "setUpNetworking", 4096, NULL, 1, NULL);
   TJpgDec.setSwapBytes(true);
   TJpgDec.setCallback(display_output);
@@ -212,8 +223,8 @@ uint32_t colorMap(float temp) {
 
 //just output formatter
 void print_t(float t) {
-  if (t <= -127)t = -127;
-  if (t >= 127)t = 127;
+  //if (t <= -127)t = -127;
+  //if (t >= 127)t = 127;
   if (t < -100) {
     tft.print(t, 0);
     return;
@@ -275,28 +286,31 @@ void loop() {
 
   float min = 999;
   float max = -999;
-
-  mlx.getFrame(pixels);
-  for (unsigned char i = 0; i < 32*24; i++) {
-    float val = pixels[i];
-    //if (val < -127)val = -127;
-    //if (val > 127)val = 127;
-    pixels[i] = pixels[i] - 0.5 * ( pixels[i] - val );
-    if (val < min) {
-      min = val;
-    }
-    if (val > max) {
-      max = val;
+  if (mlx.getFrame(pixels) != 0) {
+    Serial.println("Failed");
+    return;
+  }
+  Serial.println(pixels[0]);
+  for (uint8_t h=0; h<24; h++) {
+    for (uint8_t w=0; w<32; w++) {
+      float val = pixels[h*32 + w];
+      //if (val < -127)val = -127;
+      //if (val > 127)val = 127;
+      //pixels[i] = pixels[i] - 0.5 * ( pixels[i] - val );
+      if (val < min) {
+        min = val;
+      }
+      if (val > max) {
+        max = val;
+      }
     }
   }
   adjustLimits(min, max);
-
   //measure battery thingie
-  float power = ((((float)analogRead(14) / 4095.0) * 7.26) - 3.2) * 100;//34
+  float power = ((((float)analogRead(34) / 4095.0) * 7.26) - 3.2) * 100;//34
   float power2 = ((((float)analogRead(17) / 4095.0) * 7.26) - 3.2) * 100;
   if (power2 > power)power = power2;
   power = pwr.filtered(power);
-
   if (mode != "stream") {
     float midpoint_temp = (pixels[27] + pixels[28] + pixels[35] + pixels[36]) / 4;
 
@@ -314,7 +328,7 @@ void loop() {
 
     //aimer
     tft.fillRect(66, 66, 1, 1, 0xFFFF);
-
+    Serial.println("printing text?");
     //midpoint_temp
     tft.setTextSize(4);
     tft.setCursor(text_field_start, 47);
