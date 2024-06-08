@@ -295,7 +295,8 @@ void loop() {
       }
     }
   }
-  if(high < 600 || max-min < 500)adjustLimits(min, max);
+  if(max-min < 500)adjustLimits(min, max);//sometimes pixels report upper limit values for no reason, that fixes it
+  
   if(realmin > min) realmin = min;
   if(realmax < max) realmax = max;
   //measure battery thingie
