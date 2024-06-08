@@ -26,9 +26,9 @@ WebsocketsClient client;
 #define SCREENX 240
 #define SCREENY 135
 #define JSON_SIZE 1024
-#define INTERPOLATED_SIZE_X 90
-#define INTERPOLATED_SIZE_Y 68
-#define PIXSIZE 2
+#define INTERPOLATED_SIZE_X 32
+#define INTERPOLATED_SIZE_Y 24
+#define PIXSIZE 5
 #define MAX_FRAME_LENGTH 10000
 #define CALLBACK_FUNCTIONS 1
 
@@ -62,17 +62,17 @@ const uint16_t camColors[] = {0x480F,
 };
 
 //BLE thingies
-BLEService sensorService("19B10000-E8F2-537E-4F6C-D104768A1214");
-BLEStringCharacteristic sensorCharacteristic("19B10001-E8F2-537E-4F6C-D104768A1214", BLERead | BLENotify, JSON_SIZE);
+BLEService sensorService("19B20000-E8F2-537E-4F6C-D104768A1214");
+BLEStringCharacteristic sensorCharacteristic("19B20001-E8F2-537E-4F6C-D104768A1214", BLERead | BLENotify, JSON_SIZE);
 BLEDescriptor sensorCharacteristicDescriptor("2901", "Sensor data");
-BLEStringCharacteristic WifiCredentialsCharacteristic("19B10002-E8F2-537E-4F6C-D104768A1214", BLERead | BLEWrite | BLEWriteWithoutResponse, 1024);
+BLEStringCharacteristic WifiCredentialsCharacteristic("19B20002-E8F2-537E-4F6C-D104768A1214", BLERead | BLEWrite | BLEWriteWithoutResponse, 1024);
 BLEDescriptor WifiCredentialsCharacteristicDescriptor("2901", "Wifi credentials");
 
 //common
 String mode = "thermal";
 unsigned long modeLastTime = 0;
 unsigned long modeCurrentTime = 0;
-int text_field_start = INTERPOLATED_SIZE_X * PIXSIZE  + 8;
+int text_field_start = INTERPOLATED_SIZE_X * PIXSIZE  + 20;
 unsigned long showIpTimer = 0;
 uint8_t frame[10000];
 Adafruit_MLX90640 mlx;
@@ -181,7 +181,7 @@ void setup() {
   //mlx.setMode(MLX90640_INTERLEAVED);
   mlx.setMode(MLX90640_CHESS);
   mlx.setResolution(MLX90640_ADC_18BIT);
-  mlx.setRefreshRate(MLX90640_8_HZ);
+  mlx.setRefreshRate(MLX90640_16_HZ);
   Wire.setClock(1000000); // max 1 MHz
   tft.init();
   tft.setRotation(1);
@@ -234,13 +234,14 @@ void print_t(float t) {
     tft.print(t, 1);
     return;
   }
-  if (t >= 127) {
+  if (t >= 600) {
     tft.print(">");
     tft.print(t, 0);
     return;
   }
   tft.print(t, 0);
   tft.print("C");
+  tft.print(" ");
 }
 
 void adjustLimits(float low, float high) {
@@ -268,7 +269,8 @@ void sendSensorData(float power) {
   sensorCharacteristic.writeValue(sensorStr);
   Serial.println(sensorStr);
 }
-
+float realmin = 0;
+float realmax = 0;
 void loop() {
 
   float min = 999;
@@ -277,10 +279,14 @@ void loop() {
     Serial.println("Failed");
     return;
   }
+
+  //pixels[768] = pixels[765];//broken pixel it seems
+  //pixels[767] = pixels[765];//broken pixel it seems
+  //pixels[736] = pixels[765];
   
-  for (uint8_t h=0; h<24; h++) {
-    for (uint8_t w=0; w<32; w++) {
-      float val = pixels[h*32 + w];
+  for (uint8_t h=0; h<20; h++) {
+    for (uint8_t w=0; w<28; w++) {
+      float val = pixels[(h+2)*32 + w+2];
       if (val < min) {
         min = val;
       }
@@ -289,20 +295,22 @@ void loop() {
       }
     }
   }
-  adjustLimits(min, max);
+  if(high < 600 || max-min < 500)adjustLimits(min, max);
+  if(realmin > min) realmin = min;
+  if(realmax < max) realmax = max;
   //measure battery thingie
   float power = ((((float)analogRead(34) / 4095.0) * 7.26) - 3.2) * 100;//34
   power = pwr.filtered(power);
   if (mode != "stream") {
     float midpoint_temp = (pixels[399] + pixels[400] + pixels[431] + pixels[432]) / 4;
 
-    interpolate_image(pixels, 24, 32, dest2d, INTERPOLATED_SIZE_Y, INTERPOLATED_SIZE_X);
+    //interpolate_image(pixels, 24, 32, dest2d, INTERPOLATED_SIZE_Y, INTERPOLATED_SIZE_X);
 
     for (int y = 0; y < INTERPOLATED_SIZE_Y; y++) {
       for (int x = 0; x < INTERPOLATED_SIZE_X; x++) {
-        float val = dest2d[y*INTERPOLATED_SIZE_X + x];
+        float val = pixels[y*INTERPOLATED_SIZE_X + x];
         uint32_t color = colorMap(val);
-        tft.fillRect(INTERPOLATED_SIZE_X*2-x*2-2, y*2, 2, 2, color);//mirrored for some reason
+        tft.fillRect(INTERPOLATED_SIZE_X*PIXSIZE-x*PIXSIZE, y*PIXSIZE+7, PIXSIZE, PIXSIZE, color);//mirrored for some reason
       }
     }
 
@@ -340,7 +348,7 @@ void loop() {
     }else{
       //battery info
       tft.setTextSize(1);
-      tft.setCursor(text_field_start, 105);
+      tft.setCursor(text_field_start, 110);
       tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
       tft.print("pwr ");
       if (power < 0)power = 0;
