@@ -26,28 +26,33 @@ $(function(){
 		});
 		
 		$('#connect').click(async function(){
-			device = await navigator.bluetooth.requestDevice({
-			  acceptAllDevices: true,
-			  optionalServices: [0xFFF0],
-			});
+			output("Connecting?", "green");
+			try{
+				device = await navigator.bluetooth.requestDevice({
+				  acceptAllDevices: true,
+				  //optionalServices: [0xFFF0],
+				});
 
-			// Connect to the device
-			server = await device.gatt.connect();
-			output('Device: '+server.device.name+' is connected');
-			
-			// Get the primary service
-			service = await server.getPrimaryService(0xFFF0);
-			//output('Main service:<br>'+service.uuid);
-			
-			characteristic = await service.getCharacteristic(0xFFF1);
+				// Connect to the device
+				server = await device.gatt.connect();
+				output('Device: '+server.device.name+' is connected');
+				
+				// Get the primary service
+				service = await server.getPrimaryService(0xFFF0);
+				//output('Main service:<br>'+service.uuid);
+				
+				characteristic = await service.getCharacteristic(0xFFF1);
 
-			//read(characteristic);
-			listen(characteristic);
+				//read(characteristic);
+				listen(characteristic);
+			}catch(e){
+				output(e, "green");
+			}
 			
 			return false;
 		});
 		$(document).on('click', '#startCamera', function(){
-			navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+			navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', zoom: 0.5 } })
 				.then(function(stream) {
 					var video = document.getElementById('videoElement');
 					video.srcObject = stream;
@@ -76,35 +81,35 @@ async function read(characteristic){
 	decodedValue = new TextDecoder().decode(value);
 	output("Read: "+decodedValue);
 }
-var batches_combined = [];
+var batches_combined = Array(768).fill(20);
 async function listen(characteristic){
 	characteristic.addEventListener('characteristicvaluechanged', async (event) => {
 		value = await characteristic.readValue();
 		decodedValue = new TextDecoder().decode(value);
 		try{
 			let data = JSON.parse(decodedValue);
-			if (data.batch == 0) {
-				batches_combined = data.sensor.slice(); // make a copy of the array
-				//console.log(data.batch);
-				//console.log(batches_combined);
-			} else {
-				batches_combined = batches_combined.concat(data.sensor);
-				//console.log(data.batch);
-				//console.log(batches_combined);
+			
+			if (data.batch >= 0 && data.batch < 12) {
+				let startIndex = data.batch * 64;
+				let endIndex = startIndex + 64;
+
+				batches_combined = [
+					...batches_combined.slice(0, startIndex),
+					...data.sensor,
+					...batches_combined.slice(endIndex)
+				];
 			}
-			if (batches_combined.length == 768) {
-				console.log(batches_combined);
+			if(data.batch==11){
 				decodeThermalData(batches_combined);
 				if(data.power>110){
 					$("#textdata").append("<div style='color:gray'>Pwr: <span style='color:lime'>ext</span></div>");
 				}else{
 					$("#textdata").append("<div style='color:gray'>Pwr: "+data.power+"%</div>");
 				}
-				batches_combined = [];
 			}
 			
 		}catch(e){
-			//do nth
+			console.log(e);
 		}			
 	});
 	await characteristic.startNotifications({ interval: 50 });	
@@ -150,7 +155,7 @@ function decodeThermalData(data){
 	canvas.height = 24;
 	document.getElementById('heatmap').appendChild(canvas);
 	var ctx = canvas.getContext('2d');
-	adjustLimits(Math.min(...data), Math.max(...data));
+	if(Math.max(...data)<600)adjustLimits(Math.min(...data), Math.max(...data));
 	
 	$("#textdata").append("<div style='color:pink'>Max: "+Math.max(...data).toFixed(1)+"</div>");
 	$("#textdata").append("<div style='color:white'>Mid: "+((parseFloat(data[399])+parseFloat(data[400])+parseFloat(data[431])+parseFloat(data[432]))/4).toFixed(1)+"</div>");
