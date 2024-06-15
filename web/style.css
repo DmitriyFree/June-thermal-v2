@@ -25,7 +25,7 @@ h1 {
 	text-align: center;
 }
 #heatmap_wrap {
-    aspect-ratio: 1;
+    aspect-ratio: 1.33;
     display: flex;
     overflow: hidden;
     position: relative;
@@ -35,7 +35,7 @@ h1 {
 	height: 100%;
 	object-fit: cover;
 	opacity: 0.5;
-	aspect-ratio: 1;
+	aspect-ratio: 1.33;
 	object-position: center center;
 	position: absolute;
 	z-index: 2;
@@ -148,7 +148,8 @@ h1 {
 	border: 0;
 }
 #heatmap canvas {
-    transform: rotate(180deg);
+    /*transform: rotate(180deg);*/
+	transform: scaleX(-1);
 	width: 100%;
 }
 .result {

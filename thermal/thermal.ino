@@ -1,5 +1,4 @@
 #include <Adafruit_MLX90640.h>
-//#include "TTGO-T-Display-master/TFT_eSPI/TFT_eSPI.h"
 #include <TFT_eSPI.h>
 #include "interpolation.h"
 #include "GyverFilters.h"
@@ -62,10 +61,11 @@ const uint16_t camColors[] = {0x480F,
 };
 
 //BLE thingies
-BLEService sensorService("19B20000-E8F2-537E-4F6C-D104768A1214");
-BLEStringCharacteristic sensorCharacteristic("19B20001-E8F2-537E-4F6C-D104768A1214", BLERead | BLENotify, JSON_SIZE);
+BLEService sensorService("fff0");
+//BLEService sensorService("19B10000-E8F2-537E-4F6C-D104768A1214");
+BLEStringCharacteristic sensorCharacteristic("fff1", BLERead | BLENotify, JSON_SIZE);
 BLEDescriptor sensorCharacteristicDescriptor("2901", "Sensor data");
-BLEStringCharacteristic WifiCredentialsCharacteristic("19B20002-E8F2-537E-4F6C-D104768A1214", BLERead | BLEWrite | BLEWriteWithoutResponse, 1024);
+BLEStringCharacteristic WifiCredentialsCharacteristic("fff2", BLERead | BLEWrite | BLEWriteWithoutResponse, 1024);
 BLEDescriptor WifiCredentialsCharacteristicDescriptor("2901", "Wifi credentials");
 
 //common
@@ -108,16 +108,27 @@ bool readFromEEPROM(DynamicJsonDocument& doc) {
 void setUpNetworking(void * parameter) {
   
   //init ble
-  BLE.begin();
+  if (!BLE.begin()) {
+    delay(1000);
+    Serial.println("failed to initialize BLE!");
+    //while (1);
+  }
   sensorCharacteristic.addDescriptor(sensorCharacteristicDescriptor);
   sensorService.addCharacteristic(sensorCharacteristic);
   WifiCredentialsCharacteristic.addDescriptor(WifiCredentialsCharacteristicDescriptor);
   sensorService.addCharacteristic(WifiCredentialsCharacteristic);
-  
+
   BLE.addService(sensorService);
   BLE.setDeviceName("June thermal 2");
+  
+  // Build scan response data packet
+  BLEAdvertisingData scanData;
+  scanData.setLocalName("June thermal 2");
+  BLE.setAdvertisedService(sensorService); // Set the advertised service
+  BLE.setScanResponseData(scanData);
+
   BLE.advertise();
-  BLEDevice central = BLE.central();
+  delay(1000);
   
   //report
   Serial.print("My address: ");
@@ -127,6 +138,7 @@ void setUpNetworking(void * parameter) {
   Serial.print("Main characteristic: ");
   Serial.println(sensorCharacteristic.uuid());
 
+  //init wifi
   if (readFromEEPROM(wifi_credentials)) {
     ssid = wifi_credentials["ssid"].as<const char*>();
     password = wifi_credentials["password"].as<const char*>();
@@ -162,6 +174,7 @@ void setUpNetworking(void * parameter) {
     }
   } else {
     Serial.println(F("Lack of WiFi credentials, consider using BLE to set it up!"));
+    WiFi.mode(WIFI_OFF); // Disable Wi-Fi for power saving
   }
   vTaskDelete(NULL);
 }
@@ -174,15 +187,15 @@ bool display_output(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* bitm
 }
 
 void setup() {
+  
   EEPROM.begin(JSON_SIZE);
   Serial.begin(115200);
   Wire.begin();
+  Wire.setClock(1000000); // max 1 MHz
   mlx.begin(MLX90640_I2CADDR_DEFAULT, &Wire);
-  //mlx.setMode(MLX90640_INTERLEAVED);
   mlx.setMode(MLX90640_CHESS);
   mlx.setResolution(MLX90640_ADC_18BIT);
   mlx.setRefreshRate(MLX90640_16_HZ);
-  Wire.setClock(1000000); // max 1 MHz
   tft.init();
   tft.setRotation(1);
   tft.fillScreen(TFT_BLACK);
@@ -195,7 +208,7 @@ void setup() {
 float lowTemp = 0;
 float highTemp = 30;
 float kFast = 1.0;
-float kSlow = 0.3;
+float kSlow = 0.2;
 
 uint32_t colorMap(float temp) {
   float lum;
@@ -227,7 +240,7 @@ void print_t(float t) {
   }
   if (t < 10) {
     tft.print(t, 1);
-    tft.print("C");
+    tft.print("C ");
     return;
   }
   if (t < 100) {
@@ -253,58 +266,53 @@ void adjustLimits(float low, float high) {
   highTemp = highTemp - k * (highTemp - high);
 }
 
+
 //ble broadcast
 void sendSensorData(float power) {
   DynamicJsonDocument doc(JSON_SIZE);
-  doc.clear();
-  JsonArray sensor = doc.createNestedArray("sensor");
-  for (int i = 0; i < 64; i++) {
-    sensor.add(String(pixels[i], 1));
-  }
-  doc["power"] = power;
   String sensorStr;
-  serializeJson(doc, sensorStr);
+  for(uint8_t batch = 0; batch<12; batch++){
+    doc.clear();
+    JsonArray sensor = doc.createNestedArray("sensor");
+    for (int i = 0; i < 64; i++) {
+      sensor.add((uint16_t)pixels[64*batch+i]);
+    }
+    doc["power"] = power;
+    doc["batch"] = batch;
+    serializeJson(doc, sensorStr);
 
-  // Send the sensor data as a notification
-  sensorCharacteristic.writeValue(sensorStr);
-  Serial.println(sensorStr);
+    // Write the data buffer to sensorCharacteristic
+    sensorCharacteristic.writeValue(sensorStr);
+    Serial.println(sensorStr);
+  }
 }
-float realmin = 0;
-float realmax = 0;
 void loop() {
 
   float min = 999;
   float max = -999;
+
   if (mlx.getFrame(pixels) != 0) {
     Serial.println("Failed");
-    return;
+    //return;
   }
-
-  //pixels[768] = pixels[765];//broken pixel it seems
-  //pixels[767] = pixels[765];//broken pixel it seems
-  //pixels[736] = pixels[765];
   
   for (uint8_t h=0; h<20; h++) {
     for (uint8_t w=0; w<28; w++) {
       float val = pixels[(h+2)*32 + w+2];
-      if (val < min) {
-        min = val;
-      }
-      if (val > max) {
-        max = val;
-      }
+      if (val < min) min = val;
+      if (val > max) max = val;
     }
   }
-  if(max-min < 500)adjustLimits(min, max);//sometimes pixels report upper limit values for no reason, that fixes it
+
+  if(max-min < 500) adjustLimits(min, max);//sometimes pixels report upper limit values for no reason, that fixes it
   
-  if(realmin > min) realmin = min;
-  if(realmax < max) realmax = max;
-  //measure battery thingie
+  //battery info
   float power = ((((float)analogRead(34) / 4095.0) * 7.26) - 3.2) * 100;//34
   power = pwr.filtered(power);
-  if (mode != "stream") {
-    float midpoint_temp = (pixels[399] + pixels[400] + pixels[431] + pixels[432]) / 4;
 
+  if (mode != "stream") {
+    
+    float midpoint_temp = (pixels[399] + pixels[400] + pixels[431] + pixels[432]) / 4;
     //interpolate_image(pixels, 24, 32, dest2d, INTERPOLATED_SIZE_Y, INTERPOLATED_SIZE_X);
 
     for (int y = 0; y < INTERPOLATED_SIZE_Y; y++) {
@@ -332,22 +340,36 @@ void loop() {
     tft.setTextColor(0x66FF, TFT_BLACK);
     print_t(min);
 
+    
+
     if(showIpTimer){
       if (millis() - showIpTimer <= 5000) {
         
         tft.setTextSize(1);
-        tft.fillRect(text_field_start, 118, SCREENX, SCREENY, TFT_BLACK);
+        tft.fillRect(text_field_start, 110, SCREENX, SCREENY, TFT_BLACK);
         tft.setCursor(text_field_start, 118);
         tft.setTextColor(TFT_GREEN, TFT_BLACK);
         
-        tft.print(WiFi.localIP());
+        String ip_address = WiFi.localIP().toString();
+
+        // Split the IP address into parts
+        int dot1 = ip_address.indexOf('.');
+        int dot2 = ip_address.indexOf('.', dot1 + 1);
+        int dot3 = ip_address.indexOf('.', dot2 + 1);
+
+        // Print the first two numbers on one line at y=110
+        tft.setCursor(text_field_start, 110);
+        tft.print(ip_address.substring(0, dot2));
+
+        // Print the last two numbers on the other line at y=120
+        tft.setCursor(text_field_start, 120);
+        tft.print(ip_address.substring(dot2 + 1));
         
       }else{
         tft.fillRect(text_field_start, 118, 120, 30, TFT_BLACK);
         showIpTimer = 0;
       }
     }else{
-      //battery info
       tft.setTextSize(1);
       tft.setCursor(text_field_start, 110);
       tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
@@ -371,11 +393,11 @@ void loop() {
       } else if (wifi_status == WL_CONNECTED) {
         tft.setTextColor(TFT_GREEN, TFT_BLACK);
         tft.setCursor(text_field_start, 120);
-        tft.print("w");
+        tft.print("wifi");
       } else {
         tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
         tft.setCursor(text_field_start, 120);
-        tft.print("w");
+        tft.print("wifi");
       }
     }
   }
@@ -384,10 +406,11 @@ void loop() {
   BLEDevice central = BLE.central();
   if (central) {
     sendSensorData(power);
-    if (mode != "stream") {
+    if (!showIpTimer && mode != "stream") {
+      tft.setTextSize(1);
       tft.setTextColor(TFT_GREEN, TFT_BLACK);
-      tft.setCursor(text_field_start + 10, 120);
-      tft.print("b");
+      tft.setCursor(text_field_start + 30, 120);
+      tft.print("bt");
     }
 
     if (WifiCredentialsCharacteristic.written()) {
@@ -401,10 +424,11 @@ void loop() {
       esp_restart();
     }
   } else {
-    if (mode != "stream") {
+    if (!showIpTimer && mode != "stream") {
+      tft.setTextSize(1);
       tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
-      tft.setCursor(text_field_start + 10, 120);
-      tft.print("b");
+      tft.setCursor(text_field_start + 30, 120);
+      tft.print("bt");
     }
   }
 
