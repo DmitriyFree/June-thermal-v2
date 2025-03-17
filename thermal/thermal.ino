@@ -1,5 +1,6 @@
 #include <Adafruit_MLX90640.h>
 #include <TFT_eSPI.h>
+#include "tft_setup.h"
 #include "interpolation.h"
 #include "GyverFilters.h"
 #include <ArduinoBLE.h>
@@ -7,15 +8,20 @@
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <ArduinoWebsockets.h>
-#include <TJpg_Decoder.h>
-#include <EEPROM.h>
+#include <SD.h>
+#include <JPEGDEC.h>
+#include <Preferences.h>
+#include <OneButton.h>
 
-const char* ssid;
-const char* password;
-const int EEPROM_SIZE = 200;
+Preferences preferences;
+OneButton button(35, true); // Button connected to pin 35
+
+String ssid;
+String password;
 const int JSON_SIZE = 202;
-const int DEFAULT_EEPROM_ADDRESS = 0;
+
 DynamicJsonDocument wifi_credentials(JSON_SIZE);
+JPEGDEC jpeg;
 
 int wifi_status = WL_IDLE_STATUS;     // the WiFi radio's status
 using namespace websockets;
@@ -28,8 +34,9 @@ WebsocketsClient client;
 #define INTERPOLATED_SIZE_X 32
 #define INTERPOLATED_SIZE_Y 24
 #define PIXSIZE 5
-#define MAX_FRAME_LENGTH 10000
-#define CALLBACK_FUNCTIONS 1
+
+bool use_imperial = false;
+
 
 const uint16_t camColors[] = {0x480F,
   0x400F, 0x400F, 0x400F, 0x4010, 0x3810, 0x3810, 0x3810, 0x3810, 0x3010, 0x3010,
@@ -62,7 +69,6 @@ const uint16_t camColors[] = {0x480F,
 
 //BLE thingies
 BLEService sensorService("fff0");
-//BLEService sensorService("19B10000-E8F2-537E-4F6C-D104768A1214");
 BLEStringCharacteristic sensorCharacteristic("fff1", BLERead | BLENotify, JSON_SIZE);
 BLEDescriptor sensorCharacteristicDescriptor("2901", "Sensor data");
 BLEStringCharacteristic WifiCredentialsCharacteristic("fff2", BLERead | BLEWrite | BLEWriteWithoutResponse, 1024);
@@ -81,27 +87,10 @@ float dest2d[INTERPOLATED_SIZE_X * INTERPOLATED_SIZE_Y];
 TFT_eSPI tft = TFT_eSPI(SCREENY, SCREENX);
 GMedian<20, int> pwr;
 
-//EEPROM helpers
-void saveToEEPROM(DynamicJsonDocument& doc) {
-  String output;
-  serializeJson(doc, output);
-  int length = output.length();
-  for (int i = 0; i < length; ++i) {
-    EEPROM.write(DEFAULT_EEPROM_ADDRESS + i, output[i]);
-  }
-  EEPROM.commit();
-}
-bool readFromEEPROM(DynamicJsonDocument& doc) {
-  char json[JSON_SIZE];
-  for (int i = 0; i < JSON_SIZE; ++i) {
-    json[i] = EEPROM.read(DEFAULT_EEPROM_ADDRESS + i);
-  }
-  DeserializationError error = deserializeJson(doc, json);
-  if (error) {
-    Serial.println(F("Failed to read WIFI credentials from EEPROM"));
-    return false;
-  }
-  return true;
+void buttonClick() {
+  use_imperial = !use_imperial;
+  preferences.putBool("use_imperial", use_imperial);
+  Serial.println("Setting use_imperial changed to: " + String(use_imperial));
 }
 
 //networking init
@@ -111,7 +100,6 @@ void setUpNetworking(void * parameter) {
   if (!BLE.begin()) {
     delay(1000);
     Serial.println("failed to initialize BLE!");
-    //while (1);
   }
   sensorCharacteristic.addDescriptor(sensorCharacteristicDescriptor);
   sensorService.addCharacteristic(sensorCharacteristic);
@@ -131,64 +119,61 @@ void setUpNetworking(void * parameter) {
   delay(1000);
   
   //report
-  Serial.print("My address: ");
+  Serial.print(F("My address: "));
   Serial.println(BLE.address());
-  Serial.print("Main service: ");
+  Serial.print(F("Main service: "));
   Serial.println(sensorService.uuid());
-  Serial.print("Main characteristic: ");
+  Serial.print(F("Main characteristic: "));
   Serial.println(sensorCharacteristic.uuid());
 
   //init wifi
-  if (readFromEEPROM(wifi_credentials)) {
-    ssid = wifi_credentials["ssid"].as<const char*>();
-    password = wifi_credentials["password"].as<const char*>();
-    if (ssid && strlen(ssid)) {
-      Serial.println(F("Using credentials: "));
+  ssid = preferences.getString("ssid","");
+  password = preferences.getString("password","");
+  if (ssid && ssid.length()) {
+    Serial.println(F("Using credentials: "));
+    Serial.println(ssid);
+    Serial.println(password);
+    // attempt to connect to WiFi network:
+    WiFi.begin(ssid, password);
+    int i = 0;
+    while (WiFi.status() != WL_CONNECTED) {
+      Serial.println(F("Attempting to connect to WIFI:"));
       Serial.println(ssid);
-      Serial.println(password);
-      // attempt to connect to WiFi network:
-      WiFi.begin(ssid, password);
-      int i = 0;
-      while (WiFi.status() != WL_CONNECTED) {
-        Serial.println(F("Attempting to connect to WIFI:"));
-        Serial.println(ssid);
-        delay(500);
-        i++;
-        if (i > 10) {
-          Serial.println(F("Wifi is not available, now live with it! Also consider using BLE to set it up!"));
-          break;
-        }
+      delay(500);
+      i++;
+      if (i > 10) {
+        Serial.println(F("Wifi is not available, now live with it! Also consider using BLE to set it up!"));
+        break;
       }
-      delay(100);
-      if (WiFi.status() == WL_CONNECTED) {
-        Serial.print("Wifi is up! ip: ");
-        Serial.println(WiFi.localIP());
-        showIpTimer = millis();
-        server.listen(8888);
-      } else {
-        WiFi.mode(WIFI_OFF); // Disable Wi-Fi for power saving
-      }
-      wifi_status = WiFi.status();
-    } else {
-      Serial.println(F("Wifi is not available, now live with it! Also consider using BLE to set it up!"));
     }
+    delay(100);
+    if (WiFi.status() == WL_CONNECTED) {
+      Serial.print("Wifi is up! ip: ");
+      Serial.println(WiFi.localIP());
+      showIpTimer = millis();
+      server.listen(8888);
+    } else {
+      WiFi.mode(WIFI_OFF); // Disable Wi-Fi for power saving
+    }
+    wifi_status = WiFi.status();
   } else {
-    Serial.println(F("Lack of WiFi credentials, consider using BLE to set it up!"));
+    Serial.println(F("Wifi is not available, now live with it! Also consider using BLE to set it up!"));
     WiFi.mode(WIFI_OFF); // Disable Wi-Fi for power saving
   }
   vTaskDelete(NULL);
 }
 
-//jpeg decoder callback
-bool display_output(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* bitmap)
-{
-  tft.pushImage(x, y, w, h, bitmap);
-  return true;
+// JPEG rendering callback
+int jpegDrawCallback(JPEGDRAW *pDraw) {
+  tft.pushImage(pDraw->x, pDraw->y, pDraw->iWidth, pDraw->iHeight, (uint16_t *)pDraw->pPixels);
+  return 1;
 }
 
 void setup() {
   
-  EEPROM.begin(JSON_SIZE);
+  preferences.begin("settings", false);
+  use_imperial  = preferences.getBool("use_imperial", false);
+  button.attachClick(buttonClick);
   Serial.begin(115200);
   Wire.begin();
   Wire.setClock(1000000); // max 1 MHz
@@ -197,11 +182,10 @@ void setup() {
   mlx.setResolution(MLX90640_ADC_18BIT);
   mlx.setRefreshRate(MLX90640_16_HZ);
   tft.init();
+  tft.setSwapBytes(true);
   tft.setRotation(1);
   tft.fillScreen(TFT_BLACK);
   xTaskCreate(setUpNetworking, "setUpNetworking", 4096, NULL, 1, NULL);
-  TJpgDec.setSwapBytes(true);
-  TJpgDec.setCallback(display_output);
   Serial.println("Ready");
 }
 
@@ -225,13 +209,19 @@ uint32_t colorMap(float temp) {
 
 //just output formatter
 void print_t(float t) {
+  String unit = "C";
+  if(use_imperial){
+    t = (t * 1.8) + 32;
+    unit = "F";
+  }
+
   if (t < -100) {
     tft.print(t, 0);
     return;
   }
   if (t < -10) {
     tft.print(t, 0);
-    tft.print("C");
+    tft.print(unit);
     return;
   }
   if (t < 0) {
@@ -240,20 +230,24 @@ void print_t(float t) {
   }
   if (t < 10) {
     tft.print(t, 1);
-    tft.print("C ");
+    tft.print(unit+" ");
     return;
   }
   if (t < 100) {
     tft.print(t, 1);
     return;
   }
-  if (t >= 600) {
+  if(use_imperial && t >= 1100) {
+    tft.print(">");
+    tft.print(t, 0);
+    return;
+  }else if (t >= 600) {
     tft.print(">");
     tft.print(t, 0);
     return;
   }
   tft.print(t, 0);
-  tft.print("C");
+  tft.print(unit);
   tft.print(" ");
 }
 
@@ -288,6 +282,8 @@ void sendSensorData(float power) {
 }
 void loop() {
 
+  button.tick();
+
   float min = 999;
   float max = -999;
 
@@ -308,6 +304,9 @@ void loop() {
   
   //battery info
   float power = ((((float)analogRead(34) / 4095.0) * 7.26) - 3.2) * 100;//34
+  power = power / 60.0; // Normalizing to 1 (100%) at 60%
+  power = power * 100; // Scale to show 100% at full charge
+
   power = pwr.filtered(power);
 
   if (mode != "stream") {
@@ -379,10 +378,13 @@ void loop() {
         tft.setTextColor(TFT_GREEN, TFT_BLACK);
         tft.print("ext ");
       } else {
+        
         if (power > 100)power = 100;
         if (power <= 50 && power >= 10)tft.setTextColor(TFT_YELLOW, TFT_BLACK);
         if (power < 10)tft.setTextColor(TFT_PINK, TFT_BLACK);
         if (power < 100)tft.print(" ");
+        if (power < 10)tft.print(" ");
+        
         tft.print(power, 0);
         tft.print("%");
       }
@@ -416,8 +418,19 @@ void loop() {
     if (WifiCredentialsCharacteristic.written()) {
       String receivedValue = WifiCredentialsCharacteristic.value();
       wifi_credentials.clear();
-      deserializeJson(wifi_credentials, receivedValue);
-      saveToEEPROM(wifi_credentials);
+      if (deserializeJson(wifi_credentials, receivedValue) == DeserializationError::Ok) {
+          const char* ssid = wifi_credentials["ssid"];
+          const char* password = wifi_credentials["password"];
+
+          if (ssid && password) {
+              preferences.putString("ssid", ssid);
+              preferences.putString("password", password);
+          } else {
+              tft.println("Missing ssid or password in received JSON data.");
+          }
+      } else {
+          tft.println("Error deserializing JSON data.");
+      }
       Serial.println("Saved WiFi credentials: " + receivedValue);
       Serial.println(F("Restarting device"));
       sleep(1000);
@@ -441,13 +454,16 @@ void loop() {
     if (client.available()) {
       client.poll();
       mode = "stream";
+
       WebsocketsMessage msg = client.readBlocking();
-      TJpgDec.drawJpg(0, 0, (const uint8_t *)msg.c_str(), msg.length());
+      jpeg.openRAM((uint8_t *)msg.c_str(), msg.length(), jpegDrawCallback);
+      jpeg.decode(0, 0, 0);
       client.send("k");
+
       modeLastTime = modeCurrentTime;
     } else if (mode == "stream" && modeCurrentTime - modeLastTime >= 3000) {
       mode = "thermal";
-      tft.fillScreen(0x0000);
+      tft.fillScreen(TFT_BLACK);
     }
   }
 }
