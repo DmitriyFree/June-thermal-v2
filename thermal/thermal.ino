@@ -80,8 +80,8 @@ unsigned long modeCurrentTime = 0;
 int text_field_start = SIZE_X * PIXSIZE  + 20;
 unsigned long showIpTimer = 0;
 Adafruit_MLX90640 mlx;
-float pixels[32*24]; // buffer for full frame of temperatures
-float dest2d[SIZE_X * SIZE_Y];
+float pixels[SIZE_X * SIZE_Y]; // buffer for full frame of temperatures
+float smother_pixels[SIZE_X * SIZE_Y];
 TFT_eSPI tft = TFT_eSPI(SCREENY, SCREENX);
 GMedian<20, int> pwr;
 
@@ -91,6 +91,51 @@ void buttonClick() {
   Serial.println("Setting use_imperial changed to: " + String(use_imperial));
 }
 
+void smooth(float* pixels, float* output) {
+    for (int y = 1; y < SIZE_Y - 1; y++) {
+        for (int x = 1; x < SIZE_X - 1; x++) {
+            int sum = 0;
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    sum += pixels[(y + dy) * SIZE_X + (x + dx)];
+                }
+            }
+            output[y * SIZE_X + x] = sum / 9; // average of 3x3
+        }
+    }
+
+    // Optionally, copy borders unmodified or set to 0
+    for (int x = 0; x < SIZE_X; x++) {
+        output[0 * SIZE_X + x] = pixels[0 * SIZE_X + x];
+        output[(SIZE_Y - 1) * SIZE_X + x] = pixels[(SIZE_Y - 1) * SIZE_X + x];
+    }
+    for (int y = 0; y < SIZE_Y; y++) {
+        output[y * SIZE_X + 0] = pixels[y * SIZE_X + 0];
+        output[y * SIZE_X + (SIZE_X - 1)] = pixels[y * SIZE_X + (SIZE_X - 1)];
+    }
+}
+
+void smooth2x2(float* pixels, float* output) {
+    for (int y = 0; y < SIZE_Y - 1; y++) {
+        for (int x = 0; x < SIZE_X - 1; x++) {
+            int sum =
+                pixels[y * SIZE_X + x] +
+                pixels[y * SIZE_X + (x + 1)] +
+                pixels[(y + 1) * SIZE_X + x] +
+                pixels[(y + 1) * SIZE_X + (x + 1)];
+
+            output[y * SIZE_X + x] = sum / 4;
+        }
+    }
+
+    // Copy the last row and column without smoothing (optional)
+    for (int x = 0; x < SIZE_X; x++) {
+        output[(SIZE_Y - 1) * SIZE_X + x] = pixels[(SIZE_Y - 1) * SIZE_X + x];
+    }
+    for (int y = 0; y < SIZE_Y; y++) {
+        output[y * SIZE_X + (SIZE_X - 1)] = pixels[y * SIZE_X + (SIZE_X - 1)];
+    }
+}
 //networking init
 void setUpNetworking(void * parameter) {
   
@@ -310,10 +355,15 @@ void loop() {
   if (mode != "stream") {
     
     float midpoint_temp = (pixels[399] + pixels[400] + pixels[431] + pixels[432]) / 4;
+    
+    //smooth maybe (i dont like it)
+    //smooth(pixels,smother_pixels);
+    //smooth2x2(pixels,smother_pixels);
 
     for (int y = 0; y < SIZE_Y; y++) {
       for (int x = 0; x < SIZE_X; x++) {
         float val = pixels[y*SIZE_X + x];
+        //float val = smoother_pixels[y*SIZE_X + x]
         uint32_t color = colorMap(val);
         tft.fillRect(SIZE_X*PIXSIZE-x*PIXSIZE, y*PIXSIZE+7, PIXSIZE, PIXSIZE, color);//mirrored for some reason
       }
