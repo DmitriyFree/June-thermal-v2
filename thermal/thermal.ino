@@ -30,8 +30,8 @@ WebsocketsClient client;
 #define SCREENX 240
 #define SCREENY 135
 #define JSON_SIZE 1024
-#define INTERPOLATED_SIZE_X 32
-#define INTERPOLATED_SIZE_Y 24
+#define SIZE_X 32
+#define SIZE_Y 24
 #define PIXSIZE 5
 
 bool use_imperial = false;
@@ -77,12 +77,11 @@ BLEDescriptor WifiCredentialsCharacteristicDescriptor("2901", "Wifi credentials"
 String mode = "thermal";
 unsigned long modeLastTime = 0;
 unsigned long modeCurrentTime = 0;
-int text_field_start = INTERPOLATED_SIZE_X * PIXSIZE  + 20;
+int text_field_start = SIZE_X * PIXSIZE  + 20;
 unsigned long showIpTimer = 0;
-uint8_t frame[10000];
 Adafruit_MLX90640 mlx;
 float pixels[32*24]; // buffer for full frame of temperatures
-float dest2d[INTERPOLATED_SIZE_X * INTERPOLATED_SIZE_Y];
+float dest2d[SIZE_X * SIZE_Y];
 TFT_eSPI tft = TFT_eSPI(SCREENY, SCREENX);
 GMedian<20, int> pwr;
 
@@ -312,11 +311,11 @@ void loop() {
     
     float midpoint_temp = (pixels[399] + pixels[400] + pixels[431] + pixels[432]) / 4;
 
-    for (int y = 0; y < INTERPOLATED_SIZE_Y; y++) {
-      for (int x = 0; x < INTERPOLATED_SIZE_X; x++) {
-        float val = pixels[y*INTERPOLATED_SIZE_X + x];
+    for (int y = 0; y < SIZE_Y; y++) {
+      for (int x = 0; x < SIZE_X; x++) {
+        float val = pixels[y*SIZE_X + x];
         uint32_t color = colorMap(val);
-        tft.fillRect(INTERPOLATED_SIZE_X*PIXSIZE-x*PIXSIZE, y*PIXSIZE+7, PIXSIZE, PIXSIZE, color);//mirrored for some reason
+        tft.fillRect(SIZE_X*PIXSIZE-x*PIXSIZE, y*PIXSIZE+7, PIXSIZE, PIXSIZE, color);//mirrored for some reason
       }
     }
 
