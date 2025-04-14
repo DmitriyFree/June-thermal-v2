@@ -1,7 +1,6 @@
 #include <Adafruit_MLX90640.h>
 #include <TFT_eSPI.h>
 #include "tft_setup.h"
-#include "interpolation.h"
 #include "GyverFilters.h"
 #include <ArduinoBLE.h>
 #include <BLECharacteristic.h>
@@ -312,7 +311,6 @@ void loop() {
   if (mode != "stream") {
     
     float midpoint_temp = (pixels[399] + pixels[400] + pixels[431] + pixels[432]) / 4;
-    //interpolate_image(pixels, 24, 32, dest2d, INTERPOLATED_SIZE_Y, INTERPOLATED_SIZE_X);
 
     for (int y = 0; y < INTERPOLATED_SIZE_Y; y++) {
       for (int x = 0; x < INTERPOLATED_SIZE_X; x++) {
