@@ -5,37 +5,90 @@
 #include <ArduinoBLE.h>
 #include <BLECharacteristic.h>
 #include <ArduinoJson.h>
+#include <SD.h>
 #include <WiFi.h>
 #include <ArduinoWebsockets.h>
-#include <SD.h>
 #include <JPEGDEC.h>
 #include <Preferences.h>
 #include <OneButton.h>
 
-Preferences preferences;
-OneButton button(35, true); // Button connected to pin 35
-
-String ssid;
-String password;
-const int JSON_SIZE = 202;
-
-DynamicJsonDocument wifi_credentials(JSON_SIZE);
-JPEGDEC jpeg;
-
-int wifi_status = WL_IDLE_STATUS;     // the WiFi radio's status
-using namespace websockets;
-WebsocketsServer server;
-WebsocketsClient client;
 
 #define SCREENX 240
 #define SCREENY 135
-#define JSON_SIZE 1024
 #define SIZE_X 32
 #define SIZE_Y 24
 #define PIXSIZE 5
 
+//common
 bool use_imperial = false;
+unsigned long modeLastTime = 0;
+unsigned long modeCurrentTime = 0;
+int text_field_start = SIZE_X * PIXSIZE  + 20;
+unsigned long showIpTimer = 0;
+float pixels[SIZE_X * SIZE_Y]; // buffer for full frame of temperatures
+float smoother_pixels[SIZE_X * SIZE_Y];
+float lowTemp = 0;
+float highTemp = 30;
+float kFast = 1.0;
+float kSlow = 0.2;
+const int JSON_SIZE = 202;
+int wifi_status = WL_IDLE_STATUS;     // the WiFi radio's status
+String mode = "thermal";
+Adafruit_MLX90640 mlx;
+TFT_eSPI tft = TFT_eSPI(SCREENY, SCREENX);
+GMedian<20, int> pwr;
+String currentFilter;
+String filters[] = {"none","2x2","3x3"};
+const int numFilters = 3;
 
+//////////FUNCTIONS//////////////
+
+Preferences preferences;
+OneButton button35(35, true); // Button connected to pin 35 used to switch metric/imperial
+OneButton button0(0, true); // Button connected to pin 0 used to switch filters
+
+String ssid;
+String password;
+
+DynamicJsonDocument wifi_credentials(JSON_SIZE);
+JPEGDEC jpeg;
+
+using namespace websockets;
+WebsocketsServer server;
+WebsocketsClient client;
+
+//BLE thingies
+BLEService sensorService("fff0");
+BLEStringCharacteristic sensorCharacteristic("fff1", BLERead | BLENotify, JSON_SIZE);
+BLEDescriptor sensorCharacteristicDescriptor("2901", "Sensor data");
+BLEStringCharacteristic WifiCredentialsCharacteristic("fff2", BLERead | BLEWrite | BLEWriteWithoutResponse, 1024);
+BLEDescriptor WifiCredentialsCharacteristicDescriptor("2901", "Wifi credentials");
+
+//////////FUNCTIONS//////////////
+
+void switchMeasures() {
+  use_imperial = !use_imperial;
+  preferences.putBool("use_imperial", use_imperial);
+  Serial.println("Setting use_imperial changed to: " + String(use_imperial));
+}
+
+void switchFilters() {
+  // Find current index
+  int index = 0;
+  for (int i = 0; i < numFilters; i++) {
+    if (filters[i] == currentFilter) {
+      index = i;
+      break;
+    }
+  }
+
+  // Move to next filter
+  index = (index + 1) % numFilters;
+  currentFilter = filters[index];
+
+  preferences.putString("filter", currentFilter);  // use putString for a string value
+  Serial.println("Filter changed to: " + currentFilter);
+}
 
 const uint16_t camColors[] = {0x480F,
   0x400F, 0x400F, 0x400F, 0x4010, 0x3810, 0x3810, 0x3810, 0x3810, 0x3010, 0x3010,
@@ -65,31 +118,6 @@ const uint16_t camColors[] = {0x480F,
   0xF1E0, 0xF1C0, 0xF1A0, 0xF180, 0xF160, 0xF140, 0xF100, 0xF0E0, 0xF0C0, 0xF0A0,
   0xF080, 0xF060, 0xF040, 0xF020, 0xF800
 };
-
-//BLE thingies
-BLEService sensorService("fff0");
-BLEStringCharacteristic sensorCharacteristic("fff1", BLERead | BLENotify, JSON_SIZE);
-BLEDescriptor sensorCharacteristicDescriptor("2901", "Sensor data");
-BLEStringCharacteristic WifiCredentialsCharacteristic("fff2", BLERead | BLEWrite | BLEWriteWithoutResponse, 1024);
-BLEDescriptor WifiCredentialsCharacteristicDescriptor("2901", "Wifi credentials");
-
-//common
-String mode = "thermal";
-unsigned long modeLastTime = 0;
-unsigned long modeCurrentTime = 0;
-int text_field_start = SIZE_X * PIXSIZE  + 20;
-unsigned long showIpTimer = 0;
-Adafruit_MLX90640 mlx;
-float pixels[SIZE_X * SIZE_Y]; // buffer for full frame of temperatures
-float smother_pixels[SIZE_X * SIZE_Y];
-TFT_eSPI tft = TFT_eSPI(SCREENY, SCREENX);
-GMedian<20, int> pwr;
-
-void buttonClick() {
-  use_imperial = !use_imperial;
-  preferences.putBool("use_imperial", use_imperial);
-  Serial.println("Setting use_imperial changed to: " + String(use_imperial));
-}
 
 void smooth(float* pixels, float* output) {
     for (int y = 1; y < SIZE_Y - 1; y++) {
@@ -136,6 +164,37 @@ void smooth2x2(float* pixels, float* output) {
         output[y * SIZE_X + (SIZE_X - 1)] = pixels[y * SIZE_X + (SIZE_X - 1)];
     }
 }
+void smooth3x3_float(const float* pixels, float* output) {
+    for (int y = 1; y < SIZE_Y - 1; y++) {
+        for (int x = 1; x < SIZE_X - 1; x++) {
+            float sum =
+                1 * pixels[(y - 1) * SIZE_X + (x - 1)] +
+                2 * pixels[(y - 1) * SIZE_X + (x    )] +
+                1 * pixels[(y - 1) * SIZE_X + (x + 1)] +
+
+                2 * pixels[(y    ) * SIZE_X + (x - 1)] +
+                4 * pixels[(y    ) * SIZE_X + (x    )] +
+                2 * pixels[(y    ) * SIZE_X + (x + 1)] +
+
+                1 * pixels[(y + 1) * SIZE_X + (x - 1)] +
+                2 * pixels[(y + 1) * SIZE_X + (x    )] +
+                1 * pixels[(y + 1) * SIZE_X + (x + 1)];
+
+            output[y * SIZE_X + x] = sum / 16.0f;
+        }
+    }
+
+    // Optional: copy borders directly (could also zero them or mirror)
+    for (int x = 0; x < SIZE_X; x++) {
+        output[0 * SIZE_X + x] = pixels[0 * SIZE_X + x];
+        output[(SIZE_Y - 1) * SIZE_X + x] = pixels[(SIZE_Y - 1) * SIZE_X + x];
+    }
+    for (int y = 0; y < SIZE_Y; y++) {
+        output[y * SIZE_X + 0] = pixels[y * SIZE_X + 0];
+        output[y * SIZE_X + (SIZE_X - 1)] = pixels[y * SIZE_X + (SIZE_X - 1)];
+    }
+}
+
 //networking init
 void setUpNetworking(void * parameter) {
   
@@ -212,31 +271,6 @@ int jpegDrawCallback(JPEGDRAW *pDraw) {
   return 1;
 }
 
-void setup() {
-  
-  preferences.begin("settings", false);
-  use_imperial  = preferences.getBool("use_imperial", false);
-  button.attachClick(buttonClick);
-  Serial.begin(115200);
-  Wire.begin();
-  Wire.setClock(1000000); // max 1 MHz
-  mlx.begin(MLX90640_I2CADDR_DEFAULT, &Wire);
-  mlx.setMode(MLX90640_CHESS);
-  mlx.setResolution(MLX90640_ADC_18BIT);
-  mlx.setRefreshRate(MLX90640_16_HZ);
-  tft.init();
-  tft.setSwapBytes(true);
-  tft.setRotation(1);
-  tft.fillScreen(TFT_BLACK);
-  xTaskCreate(setUpNetworking, "setUpNetworking", 4096, NULL, 1, NULL);
-  Serial.println("Ready");
-}
-
-float lowTemp = 0;
-float highTemp = 30;
-float kFast = 1.0;
-float kSlow = 0.2;
-
 uint32_t colorMap(float temp) {
   float lum;
   if (temp <= lowTemp) {
@@ -303,7 +337,6 @@ void adjustLimits(float low, float high) {
   highTemp = highTemp - k * (highTemp - high);
 }
 
-
 //ble broadcast
 void sendSensorData(float power) {
   DynamicJsonDocument doc(JSON_SIZE);
@@ -323,20 +356,43 @@ void sendSensorData(float power) {
     Serial.println(sensorStr);
   }
 }
+
+/////////////SETUP AND LOOP/////////////////
+
+void setup() {
+  preferences.begin("settings", false);
+  use_imperial  = preferences.getBool("use_imperial", false);
+  currentFilter = preferences.getString("filter","none");
+  button35.attachClick(switchMeasures);
+  button0.attachClick(switchFilters);
+  Serial.begin(115200);
+  Wire.begin();
+  Wire.setClock(1000000); // max 1 MHz
+  mlx.begin(MLX90640_I2CADDR_DEFAULT, &Wire);
+  mlx.setMode(MLX90640_CHESS);
+  mlx.setResolution(MLX90640_ADC_18BIT);
+  mlx.setRefreshRate(MLX90640_16_HZ);
+  tft.init();
+  tft.setSwapBytes(true);
+  tft.setRotation(1);
+  tft.fillScreen(TFT_BLACK);
+  xTaskCreate(setUpNetworking, "setUpNetworking", 4096, NULL, 1, NULL);
+  Serial.println("Ready");
+}
+
+
 void loop() {
 
-  button.tick();
+  button35.tick();
+  button0.tick();
+
+  mlx.getFrame(pixels);//can return 0
 
   float min = 999;
   float max = -999;
-
-  if (mlx.getFrame(pixels) != 0) {
-    Serial.println("Failed");
-    //return;
-  }
   
-  for (uint8_t h=0; h<20; h++) {
-    for (uint8_t w=0; w<28; w++) {
+  for (uint8_t h=0; h<SIZE_X-4; h++) {//here we are skipping 2 border pixels cause of bug with dead pixel in the corner
+    for (uint8_t w=0; w<SIZE_Y-4; w++) {
       float val = pixels[(h+2)*32 + w+2];
       if (val < min) min = val;
       if (val > max) max = val;
@@ -346,7 +402,7 @@ void loop() {
   if(max-min < 500) adjustLimits(min, max);//sometimes pixels report upper limit values for no reason, that fixes it
   
   //battery info
-  float power = ((((float)analogRead(34) / 4095.0) * 7.26) - 3.2) * 100;//34
+  float power = ((((float)analogRead(34) / 4095.0) * 7.26) - 3.2) * 100;//34 pin
   power = power / 60.0; // Normalizing to 1 (100%) at 60%
   power = power * 100; // Scale to show 100% at full charge
 
@@ -356,14 +412,14 @@ void loop() {
     
     float midpoint_temp = (pixels[399] + pixels[400] + pixels[431] + pixels[432]) / 4;
     
-    //smooth maybe (i dont like it)
-    //smooth(pixels,smother_pixels);
-    //smooth2x2(pixels,smother_pixels);
+    if(currentFilter == "2x2")smooth(pixels,smoother_pixels);
+    if(currentFilter == "3x3")smooth2x2(pixels,smoother_pixels);
 
     for (int y = 0; y < SIZE_Y; y++) {
       for (int x = 0; x < SIZE_X; x++) {
-        float val = pixels[y*SIZE_X + x];
-        //float val = smoother_pixels[y*SIZE_X + x]
+        float val;
+        if(currentFilter != "none") val = smoother_pixels[y*SIZE_X + x];
+        else val = pixels[y*SIZE_X + x];
         uint32_t color = colorMap(val);
         tft.fillRect(SIZE_X*PIXSIZE-x*PIXSIZE, y*PIXSIZE+7, PIXSIZE, PIXSIZE, color);//mirrored for some reason
       }
