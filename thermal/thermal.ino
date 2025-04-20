@@ -31,7 +31,7 @@ float lowTemp = 0;
 float highTemp = 30;
 float kFast = 1.0;
 float kSlow = 0.2;
-const int JSON_SIZE = 202;
+const int JSON_SIZE = 1024;
 int wifi_status = WL_IDLE_STATUS;     // the WiFi radio's status
 String mode = "thermal";
 Adafruit_MLX90640 mlx;
@@ -391,9 +391,9 @@ void loop() {
   float min = 999;
   float max = -999;
   
-  for (uint8_t h=0; h<SIZE_X-4; h++) {//here we are skipping 2 border pixels cause of bug with dead pixel in the corner
-    for (uint8_t w=0; w<SIZE_Y-4; w++) {
-      float val = pixels[(h+2)*32 + w+2];
+  for (uint8_t y = 0; y < SIZE_Y - 4; y++) {  // height
+    for (uint8_t x = 0; x < SIZE_X - 4; x++) {  // width
+      float val = pixels[(y + 2) * SIZE_X + (x + 2)];
       if (val < min) min = val;
       if (val > max) max = val;
     }
