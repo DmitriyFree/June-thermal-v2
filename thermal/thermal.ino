@@ -17,7 +17,10 @@
 #define SCREENY 135
 #define SIZE_X 32
 #define SIZE_Y 24
+#define PAD_X 34
+#define PAD_Y 26
 #define PIXSIZE 5
+
 
 //common
 bool use_imperial = false;
@@ -27,6 +30,7 @@ int text_field_start = SIZE_X * PIXSIZE  + 20;
 unsigned long showIpTimer = 0;
 float pixels[SIZE_X * SIZE_Y]; // buffer for full frame of temperatures
 float smoother_pixels[SIZE_X * SIZE_Y];
+float padded[PAD_X * PAD_Y];
 float lowTemp = 0;
 float highTemp = 30;
 float kFast = 1.0;
@@ -38,8 +42,8 @@ Adafruit_MLX90640 mlx;
 TFT_eSPI tft = TFT_eSPI(SCREENY, SCREENX);
 GMedian<20, int> pwr;
 String currentFilter;
-String filters[] = {"none","2x2","3x3"};
-const int numFilters = 3;
+String filters[] = {"none","2x2"};
+const int numFilters = 2;
 
 //////////FUNCTIONS//////////////
 
@@ -119,80 +123,45 @@ const uint16_t camColors[] = {0x480F,
   0xF080, 0xF060, 0xF040, 0xF020, 0xF800
 };
 
+void padMatrix(float* input, float* padded) {
+  // Fill center
+  for (int y = 0; y < SIZE_Y; y++) {
+    for (int x = 0; x < SIZE_X; x++) {
+      padded[(y + 1) * PAD_X + (x + 1)] = input[y * SIZE_X + x];
+    }
+  }
+
+  // Top and bottom rows
+  for (int x = 0; x < SIZE_X; x++) {
+    padded[0 * PAD_X + (x + 1)] = input[0 * SIZE_X + x];                   // Top
+    padded[(PAD_Y - 1) * PAD_X + (x + 1)] = input[(SIZE_Y - 1) * SIZE_X + x]; // Bottom
+  }
+
+  // Left and right columns
+  for (int y = 0; y < SIZE_Y; y++) {
+    padded[(y + 1) * PAD_X + 0] = input[y * SIZE_X + 0];                   // Left
+    padded[(y + 1) * PAD_X + (PAD_X - 1)] = input[y * SIZE_X + (SIZE_X - 1)]; // Right
+  }
+
+  // Corners
+  padded[0] = input[0];
+  padded[PAD_X - 1] = input[SIZE_X - 1];
+  padded[(PAD_Y - 1) * PAD_X + 0] = input[(SIZE_Y - 1) * SIZE_X + 0];
+  padded[(PAD_Y - 1) * PAD_X + (PAD_X - 1)] = input[(SIZE_Y - 1) * SIZE_X + (SIZE_X - 1)];
+}
 void smooth(float* pixels, float* output) {
-    for (int y = 1; y < SIZE_Y - 1; y++) {
-        for (int x = 1; x < SIZE_X - 1; x++) {
-            int sum = 0;
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dx = -1; dx <= 1; dx++) {
-                    sum += pixels[(y + dy) * SIZE_X + (x + dx)];
-                }
-            }
-            output[y * SIZE_X + x] = sum / 9; // average of 3x3
-        }
-    }
-
-    // Optionally, copy borders unmodified or set to 0
+   
+  for (int y = 0; y < SIZE_Y; y++) {
     for (int x = 0; x < SIZE_X; x++) {
-        output[0 * SIZE_X + x] = pixels[0 * SIZE_X + x];
-        output[(SIZE_Y - 1) * SIZE_X + x] = pixels[(SIZE_Y - 1) * SIZE_X + x];
+      float sum =
+        padded[(y + 0) * PAD_X + (x + 0)] +
+        padded[(y + 0) * PAD_X + (x + 1)] +
+        padded[(y + 1) * PAD_X + (x + 0)] +
+        padded[(y + 1) * PAD_X + (x + 1)];
+      
+      output[y * SIZE_X + x] = sum * 0.25f;
     }
-    for (int y = 0; y < SIZE_Y; y++) {
-        output[y * SIZE_X + 0] = pixels[y * SIZE_X + 0];
-        output[y * SIZE_X + (SIZE_X - 1)] = pixels[y * SIZE_X + (SIZE_X - 1)];
-    }
-}
-
-void smooth2x2(float* pixels, float* output) {
-    for (int y = 0; y < SIZE_Y - 1; y++) {
-        for (int x = 0; x < SIZE_X - 1; x++) {
-            int sum =
-                pixels[y * SIZE_X + x] +
-                pixels[y * SIZE_X + (x + 1)] +
-                pixels[(y + 1) * SIZE_X + x] +
-                pixels[(y + 1) * SIZE_X + (x + 1)];
-
-            output[y * SIZE_X + x] = sum / 4;
-        }
-    }
-
-    // Copy the last row and column without smoothing (optional)
-    for (int x = 0; x < SIZE_X; x++) {
-        output[(SIZE_Y - 1) * SIZE_X + x] = pixels[(SIZE_Y - 1) * SIZE_X + x];
-    }
-    for (int y = 0; y < SIZE_Y; y++) {
-        output[y * SIZE_X + (SIZE_X - 1)] = pixels[y * SIZE_X + (SIZE_X - 1)];
-    }
-}
-void smooth3x3_float(const float* pixels, float* output) {
-    for (int y = 1; y < SIZE_Y - 1; y++) {
-        for (int x = 1; x < SIZE_X - 1; x++) {
-            float sum =
-                1 * pixels[(y - 1) * SIZE_X + (x - 1)] +
-                2 * pixels[(y - 1) * SIZE_X + (x    )] +
-                1 * pixels[(y - 1) * SIZE_X + (x + 1)] +
-
-                2 * pixels[(y    ) * SIZE_X + (x - 1)] +
-                4 * pixels[(y    ) * SIZE_X + (x    )] +
-                2 * pixels[(y    ) * SIZE_X + (x + 1)] +
-
-                1 * pixels[(y + 1) * SIZE_X + (x - 1)] +
-                2 * pixels[(y + 1) * SIZE_X + (x    )] +
-                1 * pixels[(y + 1) * SIZE_X + (x + 1)];
-
-            output[y * SIZE_X + x] = sum / 16.0f;
-        }
-    }
-
-    // Optional: copy borders directly (could also zero them or mirror)
-    for (int x = 0; x < SIZE_X; x++) {
-        output[0 * SIZE_X + x] = pixels[0 * SIZE_X + x];
-        output[(SIZE_Y - 1) * SIZE_X + x] = pixels[(SIZE_Y - 1) * SIZE_X + x];
-    }
-    for (int y = 0; y < SIZE_Y; y++) {
-        output[y * SIZE_X + 0] = pixels[y * SIZE_X + 0];
-        output[y * SIZE_X + (SIZE_X - 1)] = pixels[y * SIZE_X + (SIZE_X - 1)];
-    }
+  }
 }
 
 //networking init
@@ -362,7 +331,7 @@ void sendSensorData(float power) {
 void setup() {
   preferences.begin("settings", false);
   use_imperial  = preferences.getBool("use_imperial", false);
-  currentFilter = preferences.getString("filter","none");
+  currentFilter = preferences.getString("filter","2x2");
   button35.attachClick(switchMeasures);
   button0.attachClick(switchFilters);
   Serial.begin(115200);
@@ -412,8 +381,11 @@ void loop() {
     
     float midpoint_temp = (pixels[399] + pixels[400] + pixels[431] + pixels[432]) / 4;
     
-    if(currentFilter == "2x2")smooth(pixels,smoother_pixels);
-    if(currentFilter == "3x3")smooth2x2(pixels,smoother_pixels);
+
+    if(currentFilter == "2x2"){
+      padMatrix(pixels, padded);
+      smooth(padded,smoother_pixels);
+    }
 
     for (int y = 0; y < SIZE_Y; y++) {
       for (int x = 0; x < SIZE_X; x++) {
