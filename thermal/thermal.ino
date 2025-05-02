@@ -372,8 +372,8 @@ void loop() {
   
   //battery info
   float power = ((((float)analogRead(34) / 4095.0) * 7.26) - 3.2) * 100;//34 pin
-  power = power / 60.0; // Normalizing to 1 (100%) at 60%
-  power = power * 100; // Scale to show 100% at full charge
+  //power = power / 60.0; // Normalizing to 1 (100%) at 60%
+  //power = power * 100; // Scale to show 100% at full charge
 
   power = pwr.filtered(power);
 
