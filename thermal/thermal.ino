@@ -449,7 +449,7 @@ void loop() {
       tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
       tft.print("pwr ");
       if (power < 0)power = 0;
-      if (power > 120) {
+      if (power > 130) {
         tft.setTextColor(TFT_GREEN, TFT_BLACK);
         tft.print("ext ");
       } else {
