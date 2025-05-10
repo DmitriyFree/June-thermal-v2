@@ -505,7 +505,9 @@ void loop() {
   if (central) {
     powerCharacteristic.writeValue(String(power));//todo make it less rapid
     if(currentFilter == "2x2"){//handle it better
-      sendPackedDataBLEWithIndex(sensorCharacteristic,smoother_pixels);
+      sendPackedDataBLEWithIndex(sensorCharacteristic, smoother_pixels);
+    }else{
+       sendPackedDataBLEWithIndex(sensorCharacteristic, pixels);
     }
 
     if (!showIpTimer && mode != "stream") {
