@@ -65,10 +65,50 @@ WebsocketsClient client;
 BLEService sensorService("fff0");
 BLEStringCharacteristic sensorCharacteristic("fff1", BLERead | BLENotify, JSON_SIZE);
 BLEDescriptor sensorCharacteristicDescriptor("2901", "Sensor data");
-BLEStringCharacteristic WifiCredentialsCharacteristic("fff2", BLERead | BLEWrite | BLEWriteWithoutResponse, 1024);
+BLEStringCharacteristic WifiCredentialsCharacteristic("fff2", BLERead | BLEWrite | BLEWriteWithoutResponse, JSON_SIZE);
 BLEDescriptor WifiCredentialsCharacteristicDescriptor("2901", "Wifi credentials");
+BLEStringCharacteristic powerCharacteristic("fff3", BLERead | BLENotify, JSON_SIZE);
+BLEDescriptor powerCharacteristicDescriptor("2901", "Power data");
 
 //////////FUNCTIONS//////////////
+
+// Converts 768 floats into raw 13-bit packed stream (1248 bytes)
+void packFloats13bit(const float* input, uint8_t* outBuf) {
+  uint16_t values[768];
+  for (int i = 0; i < 768; i++) {
+    int val = roundf(input[i] * 10.0f);
+    val = constrain(val, -1000, 6000);
+    values[i] = val + 1000; // range 0..7000
+  }
+
+  memset(outBuf, 0, 1248);
+  int bitPos = 0;
+  for (int i = 0; i < 768; i++) {
+    uint16_t val = values[i];
+    for (int b = 12; b >= 0; b--) {
+      if (val & (1 << b))
+        outBuf[bitPos / 8] |= (1 << (7 - (bitPos % 8)));
+      bitPos++;
+    }
+  }
+}
+void sendPackedDataBLEWithIndex(BLECharacteristic& charac, float* input) {
+  uint8_t packed[1248];
+  packFloats13bit(input, packed);
+
+  for (int i = 0; i < 1248; i += 238) {
+    int len = min(238, 1248 - i);
+    
+    // Prepare chunk with index
+    uint8_t chunkWithIndex[240]; // 238 bytes + 2 for index
+    chunkWithIndex[0] = (i / 238);  // chunk index (0-5)
+    memcpy(chunkWithIndex + 1, packed + i, len);
+    
+    // Send chunk
+    charac.writeValue(chunkWithIndex, len + 1);
+    //delay(2);  // allow receiver to catch up
+  }
+}
 
 void switchMeasures() {
   use_imperial = !use_imperial;
@@ -166,7 +206,6 @@ void smooth(float* pixels, float* output) {
 
 //networking init
 void setUpNetworking(void * parameter) {
-  
   //init ble
   if (!BLE.begin()) {
     delay(1000);
@@ -176,6 +215,8 @@ void setUpNetworking(void * parameter) {
   sensorService.addCharacteristic(sensorCharacteristic);
   WifiCredentialsCharacteristic.addDescriptor(WifiCredentialsCharacteristicDescriptor);
   sensorService.addCharacteristic(WifiCredentialsCharacteristic);
+  powerCharacteristic.addDescriptor(powerCharacteristicDescriptor);
+  sensorService.addCharacteristic(powerCharacteristic);
 
   BLE.addService(sensorService);
   BLE.setDeviceName("June thermal 2");
@@ -304,26 +345,6 @@ void adjustLimits(float low, float high) {
   lowTemp = lowTemp - k * (lowTemp - low);
   k = high > highTemp ? kFast : spread > 10 ? kSlow : 0;
   highTemp = highTemp - k * (highTemp - high);
-}
-
-//ble broadcast
-void sendSensorData(float power) {
-  DynamicJsonDocument doc(JSON_SIZE);
-  String sensorStr;
-  for(uint8_t batch = 0; batch<12; batch++){
-    doc.clear();
-    JsonArray sensor = doc.createNestedArray("sensor");
-    for (int i = 0; i < 64; i++) {
-      sensor.add((uint16_t)pixels[64*batch+i]);
-    }
-    doc["power"] = power;
-    doc["batch"] = batch;
-    serializeJson(doc, sensorStr);
-
-    // Write the data buffer to sensorCharacteristic
-    sensorCharacteristic.writeValue(sensorStr);
-    Serial.println(sensorStr);
-  }
 }
 
 /////////////SETUP AND LOOP/////////////////
@@ -482,7 +503,11 @@ void loop() {
   // Listen for BLE connections
   BLEDevice central = BLE.central();
   if (central) {
-    sendSensorData(power);
+    powerCharacteristic.writeValue(String(power));//todo make it less rapid
+    if(currentFilter == "2x2"){//handle it better
+      sendPackedDataBLEWithIndex(sensorCharacteristic,smoother_pixels);
+    }
+
     if (!showIpTimer && mode != "stream") {
       tft.setTextSize(1);
       tft.setTextColor(TFT_GREEN, TFT_BLACK);
