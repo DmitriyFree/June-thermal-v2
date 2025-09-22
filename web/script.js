@@ -32,7 +32,7 @@ $(function(){
 				try {
 					device = await navigator.bluetooth.requestDevice({
 						acceptAllDevices: true,
-						optionalServices: [0xfff0],
+						optionalServices: [0xFFF0],
 					});
 				} catch (error) {
 					// If there is an error, try to connect without optional services
